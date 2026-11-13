@@ -362,11 +362,17 @@ static IRAM_ATTR err_t netif_output_hook(struct netif *netif, struct pbuf *p, co
  * received packets.  The linker --wrap=ip4_input redirects every call
  * to ip4_input() through here so we can count bytes for the PPP netif
  * before forwarding to the real implementation.
+ *
+ * ethernet_input() also calls ip4_input(), so in Ethernet mode (PPPoE off)
+ * every IPv4 packet of the Ethernet uplink passes through here as well.
+ * Those packets are already handled by netif_input_hook, hence the
+ * sta_is_ppp check: without it they would be counted, ACL-checked and
+ * PCAP-captured (as raw IP in an Ethernet capture) a second time.
  */
 err_t __real_ip4_input(struct pbuf *p, struct netif *inp);
 
 IRAM_ATTR err_t __wrap_ip4_input(struct pbuf *p, struct netif *inp) {
-    if (sta_netif != NULL && inp == sta_netif && p != NULL) {
+    if (sta_is_ppp && sta_netif != NULL && inp == sta_netif && p != NULL) {
 #if CONFIG_PCAP_CAPTURE
         bool is_acl_monitored = false;
 #endif
@@ -398,9 +404,8 @@ IRAM_ATTR err_t __wrap_ip4_input(struct pbuf *p, struct netif *inp) {
         // packets arriving with TTL=1 (anti-tethering) survive the decrement
         // in ip4_forward. Done after PCAP capture so the capture shows what
         // arrived on the wire. A value of 1 is skipped here, since it would
-        // make every forwarded downstream packet expire. PPP only: in
-        // Ethernet mode netif_input_hook has already done this.
-        if (sta_is_ppp && sta_ttl_override > 1) {
+        // make every forwarded downstream packet expire.
+        if (sta_ttl_override > 1) {
             ttl_override_apply(p, 0, sta_ttl_override);
         }
 

@@ -21,7 +21,10 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC PPPOE_SUPPORT=1 ETHARP_SUPPOR
 
 # Wrap ip4_input so the PPP netif receive path (which calls ip4_input directly,
 # bypassing netif->input) can be intercepted for byte counting and ACL.
-target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip4_input")
+# __wrap_ip4_input is only built with the Ethernet uplink (netif_hooks.c).
+if(CONFIG_ETH_UPLINK)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip4_input")
+endif()
 
 # Place PPPoE framing and NAPT table functions in IRAM (hot path, every packet).
 # CONFIG_LWIP_IRAM_OPTIMIZATION already covers ip4_input/output, ethernet I/O,
