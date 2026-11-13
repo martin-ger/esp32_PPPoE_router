@@ -250,7 +250,7 @@ set_sta_static <ip> <subnet> <gw>             # Static Ethernet WAN IP (PPPoE di
 set_sta_static dhcp                           # Revert WAN to DHCP (requires restart)
 set_ap_mac <o1> <o2> <o3> <o4> <o5> <o6>     # Override AP MAC (six octets, e.g. 0x02 0x11 ...)
 set_hostname <name>                           # DHCP client hostname (max 32 chars)
-set_ttl <0-255>                               # TTL override (0 = disabled)
+set_ttl <0-255>                               # TTL override, both directions (0 = disabled)
 set_tx_power <2-20|0>                         # WiFi TX power in dBm (0 = max/default)
 set_wifi_country <CC>                         # WiFi country code (e.g. US, DE, JP; 01 = world-safe)
 ```
@@ -366,7 +366,7 @@ Connect to the serial console at **115200 bps** or via the remote console.
 | `set_ap_channel <0-N>` | AP WiFi channel (0=auto, max N by country, restart required) |
 | `set_wifi_country <CC>` | WiFi country code (2-char ISO 3166 or `01` for world-safe); sets allowed channel range — `US`/`CA`/`01`: 1–11, most others: 1–13, `JP`: 1–14 |
 | `set_hostname <name>` | DHCP client hostname (`""` = default) |
-| `set_ttl [0-255]` | TTL override for upstream packets (0=off) |
+| `set_ttl [0-255]` | TTL override for IPv4 packets to/from upstream (0=off) |
 | `set_tx_power [2-20\|0]` | WiFi AP TX power in dBm (0=max, applies immediately) |
 | `ap [enable\|disable]` | Show or enable/disable AP immediately |
 

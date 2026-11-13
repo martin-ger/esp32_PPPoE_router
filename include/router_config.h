@@ -43,7 +43,8 @@ extern uint8_t led_lowactive;
 // Shared LED toggle state (packet-driven flicker)
 extern uint8_t led_toggle;
 
-// TTL override for STA upstream (0 = disabled/no change, 1-255 = fixed TTL)
+// TTL override for STA upstream and downstream (0 = disabled/no change, 1-255 = fixed TTL;
+// downstream rewrite only for values >= 2)
 extern uint8_t sta_ttl_override;
 
 // MSS clamp for AP interface (0 = disabled, otherwise max MSS in bytes)

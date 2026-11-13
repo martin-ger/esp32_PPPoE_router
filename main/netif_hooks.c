@@ -144,6 +144,44 @@ void format_bytes_human(uint64_t bytes, char *buf, size_t len) {
         snprintf(buf, len, "%" PRIu64 " B", bytes);
 }
 
+#define ETH_HDR_LEN 14  // 6 dst + 6 src + 2 ethertype
+
+// Rewrite the IPv4 TTL of a packet and update the header checksum.
+// ip_offset is ETH_HDR_LEN for Ethernet frames (ethertype must be IPv4)
+// or 0 for raw IP packets (PPP). Non-IPv4 packets are left untouched.
+static IRAM_ATTR void ttl_override_apply(struct pbuf *p, size_t ip_offset, uint8_t ttl) {
+    // Use p->len (first segment) to ensure header is accessible in this pbuf
+    if (p == NULL || p->len < ip_offset + sizeof(struct ip_hdr)) {
+        return;
+    }
+    uint8_t *payload = (uint8_t *)p->payload;
+    // Check ethertype for IPv4 (0x0800)
+    if (ip_offset == ETH_HDR_LEN && (payload[12] != 0x08 || payload[13] != 0x00)) {
+        return;
+    }
+    struct ip_hdr *iphdr = (struct ip_hdr *)(payload + ip_offset);
+    if (IPH_V(iphdr) != 4 || iphdr->_ttl == ttl) {
+        return;
+    }
+
+    // Read 16-bit word containing TTL and protocol
+    uint16_t old_ttl_proto = *(uint16_t *)&iphdr->_ttl;
+    iphdr->_ttl = ttl;
+    uint16_t new_ttl_proto = *(uint16_t *)&iphdr->_ttl;
+
+    // RFC 1624: Incremental checksum update
+    // HC' = ~(~HC + ~m + m')
+    // where HC = old checksum, m = old value, m' = new value
+    uint32_t sum = (uint16_t)~iphdr->_chksum;
+    sum += (uint16_t)~old_ttl_proto;
+    sum += new_ttl_proto;
+    // Fold 32-bit sum to 16 bits
+    while (sum >> 16) {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    iphdr->_chksum = (uint16_t)~sum;
+}
+
 // Hook function to count received bytes via netif input and ACL check
 static IRAM_ATTR err_t netif_input_hook(struct pbuf *p, struct netif *netif) {
 #if CONFIG_PCAP_CAPTURE
@@ -178,6 +216,16 @@ static IRAM_ATTR err_t netif_input_hook(struct pbuf *p, struct netif *netif) {
         pcap_capture_packet(p);
     }
 #endif
+
+    // TTL override for downstream packets: rewrite the TTL before lwIP
+    // forwards the packet (like an nftables prerouting "ip ttl set"), so
+    // packets arriving with TTL=1 (anti-tethering) survive the decrement
+    // in ip4_forward. Done after PCAP capture so the capture shows what
+    // arrived on the wire. A value of 1 is skipped here, since it would
+    // make every forwarded downstream packet expire.
+    if (sta_ttl_override > 1) {
+        ttl_override_apply(p, ETH_HDR_LEN, sta_ttl_override);
+    }
 
     // Count received bytes and toggle LED
     if (netif == sta_netif && p != NULL) {
@@ -224,34 +272,10 @@ static IRAM_ATTR err_t netif_linkoutput_hook(struct netif *netif, struct pbuf *p
         }
     }
 
-    // TTL override for upstream packets (must be before PCAP capture)
-    // Ethernet header: 14 bytes (6 dst + 6 src + 2 ethertype)
-    // Use p->len (first segment) to ensure header is accessible in this pbuf
-    if (sta_ttl_override > 0 && p != NULL && p->len >= 14 + sizeof(struct ip_hdr)) {
-        uint8_t *payload = (uint8_t *)p->payload;
-        // Check ethertype for IPv4 (0x0800)
-        if (payload[12] == 0x08 && payload[13] == 0x00) {
-            struct ip_hdr *iphdr = (struct ip_hdr *)(payload + 14);
-            // Verify it's IPv4
-            if (IPH_V(iphdr) == 4) {
-                // Read 16-bit word containing TTL and protocol
-                uint16_t old_ttl_proto = *(uint16_t *)&iphdr->_ttl;
-                iphdr->_ttl = sta_ttl_override;
-                uint16_t new_ttl_proto = *(uint16_t *)&iphdr->_ttl;
-
-                // RFC 1624: Incremental checksum update
-                // HC' = ~(~HC + ~m + m')
-                // where HC = old checksum, m = old value, m' = new value
-                uint32_t sum = (uint16_t)~iphdr->_chksum;
-                sum += (uint16_t)~old_ttl_proto;
-                sum += new_ttl_proto;
-                // Fold 32-bit sum to 16 bits
-                while (sum >> 16) {
-                    sum = (sum & 0xFFFF) + (sum >> 16);
-                }
-                iphdr->_chksum = (uint16_t)~sum;
-            }
-        }
+    // TTL override for upstream packets (must be before PCAP capture so the
+    // capture shows what goes out on the wire)
+    if (sta_ttl_override > 0) {
+        ttl_override_apply(p, ETH_HDR_LEN, sta_ttl_override);
     }
 
 #if CONFIG_PCAP_CAPTURE
@@ -303,20 +327,8 @@ static IRAM_ATTR err_t netif_output_hook(struct netif *netif, struct pbuf *p, co
     }
 
     // TTL override for upstream packets (raw IP — no Ethernet header)
-    if (sta_ttl_override > 0 && p != NULL && p->len >= sizeof(struct ip_hdr)) {
-        struct ip_hdr *iphdr = (struct ip_hdr *)p->payload;
-        if (IPH_V(iphdr) == 4) {
-            uint16_t old_ttl_proto = *(uint16_t *)&iphdr->_ttl;
-            iphdr->_ttl = sta_ttl_override;
-            uint16_t new_ttl_proto = *(uint16_t *)&iphdr->_ttl;
-            uint32_t sum = (uint16_t)~iphdr->_chksum;
-            sum += (uint16_t)~old_ttl_proto;
-            sum += new_ttl_proto;
-            while (sum >> 16) {
-                sum = (sum & 0xFFFF) + (sum >> 16);
-            }
-            iphdr->_chksum = (uint16_t)~sum;
-        }
+    if (sta_ttl_override > 0) {
+        ttl_override_apply(p, 0, sta_ttl_override);
     }
 
 #if CONFIG_PCAP_CAPTURE
@@ -380,6 +392,17 @@ IRAM_ATTR err_t __wrap_ip4_input(struct pbuf *p, struct netif *inp) {
             pcap_capture_packet(p);
         }
 #endif
+
+        // TTL override for downstream packets: rewrite the TTL before lwIP
+        // forwards the packet (like an nftables prerouting "ip ttl set"), so
+        // packets arriving with TTL=1 (anti-tethering) survive the decrement
+        // in ip4_forward. Done after PCAP capture so the capture shows what
+        // arrived on the wire. A value of 1 is skipped here, since it would
+        // make every forwarded downstream packet expire. PPP only: in
+        // Ethernet mode netif_input_hook has already done this.
+        if (sta_is_ppp && sta_ttl_override > 1) {
+            ttl_override_apply(p, 0, sta_ttl_override);
+        }
 
         sta_bytes_received += p->tot_len;
         if (led_gpio >= 0 && ap_connect) {
