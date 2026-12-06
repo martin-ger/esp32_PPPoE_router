@@ -16,6 +16,7 @@
 #include "esp_console.h"
 #include "esp_system.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "spi_flash_mmap.h"
 #include "driver/rtc_io.h"
 #include "driver/uart.h"
@@ -188,7 +189,8 @@ static bool is_secret_param(const char *name)
 {
     static const char *const secrets[] = {
         "passwd", "ap_passwd", "pppoe_pass", "vpn_privkey", "vpn_psk",
-        "web_password", "mqtt_pass", "ddns_pass", "ddns_token"
+        "web_password", "mqtt_pass", "ddns_pass", "ddns_token",
+        "rc_hostkey"
     };
     for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
         if (strcmp(name, secrets[i]) == 0) return true;
@@ -1273,6 +1275,51 @@ esp_err_t set_web_password_hashed(const char *plaintext)
     pw_bytes_to_hex(hash, PW_HASH_LEN, buf + PW_SALT_LEN * 2 + 1);
 
     return set_config_param_str("web_password", buf);
+}
+
+/* ---- Shared failed-login backoff (web UI + SSH) ---- */
+
+#define LOGIN_BACKOFF_BASE_MS   1000
+#define LOGIN_BACKOFF_MAX_MS    30000
+#define LOGIN_BACKOFF_STEP      3                         /* failures per doubling */
+#define LOGIN_BACKOFF_RESET_US  (15LL * 60 * 1000000)     /* forget after 15 quiet min */
+
+static portMUX_TYPE s_login_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_login_fail_streak;
+static int64_t s_login_last_fail_us;
+static int64_t s_login_next_us;         /* no attempt is checked before this */
+
+uint32_t router_login_wait_ms(void)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_login_lock);
+    int64_t left = s_login_next_us - now;
+    portEXIT_CRITICAL(&s_login_lock);
+    return left > 0 ? (uint32_t)((left + 999) / 1000) : 0;
+}
+
+uint32_t router_login_result(bool success)
+{
+    int64_t now = esp_timer_get_time();
+    uint32_t ms = 0;
+    portENTER_CRITICAL(&s_login_lock);
+    if (success) {
+        s_login_fail_streak = 0;
+        s_login_next_us = 0;
+    } else {
+        if (s_login_fail_streak && now - s_login_last_fail_us > LOGIN_BACKOFF_RESET_US) {
+            s_login_fail_streak = 0;
+        }
+        s_login_fail_streak++;
+        s_login_last_fail_us = now;
+        uint32_t shift = (s_login_fail_streak - 1) / LOGIN_BACKOFF_STEP;
+        if (shift > 5) shift = 5;
+        ms = (uint32_t)LOGIN_BACKOFF_BASE_MS << shift;
+        if (ms > LOGIN_BACKOFF_MAX_MS) ms = LOGIN_BACKOFF_MAX_MS;
+        s_login_next_us = now + (int64_t)ms * 1000;
+    }
+    portEXIT_CRITICAL(&s_login_lock);
+    return ms;
 }
 
 /* 'set_router_password' command */
@@ -3348,15 +3395,26 @@ static void register_acl(void)
     ESP_ERROR_CHECK( esp_console_cmd_register(&cmd) );
 }
 
+/* Format the remote console bind bitmask for display */
+static void fmt_rc_bind(uint8_t bind, char *buf)
+{
+    buf[0] = '\0';
+    if (bind & RC_BIND_AP)  strcat(buf, "AP ");
+    if (bind & RC_BIND_WAN) strcat(buf, "WAN ");
+    if (bind & RC_BIND_VPN) strcat(buf, "VPN ");
+    if (buf[0] == '\0') strcpy(buf, "(none)");
+}
+
 /* 'remote_console' command implementation */
 static int remote_console_cmd(int argc, char **argv)
 {
     if (argc < 2) {
         printf("Usage: remote_console <action> [args]\n");
         printf("  status              - Show remote console status\n");
-        printf("  enable              - Enable remote console\n");
+        printf("  enable              - Enable remote console (SSH)\n");
         printf("  disable             - Disable remote console\n");
-        printf("  port <port>         - Set TCP port (requires restart)\n");
+        printf("  port <port>         - Set SSH port (requires restart)\n");
+        printf("  bind <ap,wan,vpn>   - Set interface binding\n");
         printf("  timeout <seconds>   - Set idle timeout (0=none)\n");
         printf("  kick                - Disconnect current session\n");
         return 0;
@@ -3374,6 +3432,8 @@ static int remote_console_cmd(int argc, char **argv)
         printf("======================\n");
         printf("Enabled:        %s\n", config.enabled ? "yes" : "no");
         printf("Port:           %d\n", config.port);
+
+        { char _bs[20]; fmt_rc_bind(config.bind, _bs); printf("Interface:      %s\n", _bs); }
         printf("Idle timeout:   %lu sec\n", (unsigned long)config.idle_timeout_sec);
 
         const char *state_str[] = {"disabled", "listening", "auth wait", "active"};
@@ -3388,7 +3448,13 @@ static int remote_console_cmd(int argc, char **argv)
         printf("Connections:    %lu total\n", (unsigned long)status.total_connections);
         printf("Auth failures:  %lu\n", (unsigned long)status.failed_auths);
 
-        printf("\nWARNING: Currently uses plain TCP (not encrypted).\n");
+        char fp[64];
+        remote_console_get_hostkey_fingerprint(fp, sizeof(fp));
+        printf("Protocol:       SSH (password = router password)\n");
+        printf("Host key:       ecdsa-sha2-nistp256 %s\n", fp);
+        if (!is_web_password_set()) {
+            printf("\nNOTE: No router password set - SSH logins are refused.\n");
+        }
 
     } else if (strcmp(action, "enable") == 0) {
         esp_err_t err = remote_console_enable();
@@ -3417,6 +3483,35 @@ static int remote_console_cmd(int argc, char **argv)
         remote_console_set_port((uint16_t)port);
         ESP_LOGW(TAG, "Remote console port changed to %d via CLI.", port);
         printf("Port set to %d. Restart or disable/enable to apply.\n", port);
+
+    } else if (strcmp(action, "bind") == 0) {
+        if (argc < 3) {
+            printf("Usage: remote_console bind <ap,wan,vpn>\n");
+            printf("  Comma-separated list, e.g.: ap,wan or ap,vpn\n");
+            return 1;
+        }
+        uint8_t bind = 0;
+        char arg_copy[64];
+        strncpy(arg_copy, argv[2], sizeof(arg_copy) - 1);
+        arg_copy[sizeof(arg_copy) - 1] = '\0';
+        char *token = strtok(arg_copy, ",");
+        while (token) {
+            if (strcmp(token, "ap") == 0 || strcmp(token, "AP") == 0) bind |= RC_BIND_AP;
+            else if (strcmp(token, "wan") == 0 || strcmp(token, "WAN") == 0) bind |= RC_BIND_WAN;
+            else if (strcmp(token, "vpn") == 0 || strcmp(token, "VPN") == 0) bind |= RC_BIND_VPN;
+            else {
+                printf("Unknown interface: %s. Use: ap, wan, vpn\n", token);
+                return 1;
+            }
+            token = strtok(NULL, ",");
+        }
+        if (bind == 0) {
+            printf("Must specify at least one interface\n");
+            return 1;
+        }
+        remote_console_set_bind(bind);
+        ESP_LOGW(TAG, "Remote console bind changed to %s via CLI.", argv[2]);
+        printf("Bind set. Restart or disable/enable to apply.\n");
 
     } else if (strcmp(action, "timeout") == 0) {
         if (argc < 3) {
@@ -3449,11 +3544,12 @@ static void register_remote_console_cmd(void)
 {
     const esp_console_cmd_t cmd = {
         .command = "remote_console",
-        .help = "Manage remote console (network CLI access)\n"
+        .help = "Manage remote console (network CLI access over SSH)\n"
                 "  remote_console status              - Show status and connection info\n"
-                "  remote_console enable               - Enable remote console\n"
+                "  remote_console enable               - Enable remote console (SSH)\n"
                 "  remote_console disable              - Disable remote console\n"
-                "  remote_console port <port>          - Set TCP port (default: 2323)\n"
+                "  remote_console port <port>          - Set SSH port (default: 22)\n"
+                "  remote_console bind <ap,wan,vpn>    - Set interface binding\n"
                 "  remote_console timeout <seconds>    - Set idle timeout (0=none)\n"
                 "  remote_console kick                 - Disconnect current session",
         .hint = " <action> [<args>]",

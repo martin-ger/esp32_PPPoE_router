@@ -577,7 +577,8 @@ static char *nvs_export_to_json_robust(bool include_secrets)
          *                  the hash in a plaintext file anyone could take away
          *                  and grind offline
          *   mqtt_pass    — MQTT broker credential
-         *   ddns_token / ddns_pass — DDNS credentials */
+         *   ddns_token / ddns_pass — DDNS credentials
+         *   rc_hostkey   — SSH host private key of the remote console */
         if (!include_secrets &&
             (strcmp(info.key, "pppoe_pass")   == 0 ||
              strcmp(info.key, "passwd")       == 0 ||
@@ -587,7 +588,8 @@ static char *nvs_export_to_json_robust(bool include_secrets)
              strcmp(info.key, "web_password") == 0 ||
              strcmp(info.key, "mqtt_pass")    == 0 ||
              strcmp(info.key, "ddns_token")   == 0 ||
-             strcmp(info.key, "ddns_pass")    == 0)) {
+             strcmp(info.key, "ddns_pass")    == 0 ||
+             strcmp(info.key, "rc_hostkey")   == 0)) {
             err = nvs_entry_next(&it);
             continue;
         }
@@ -1214,7 +1216,19 @@ static esp_err_t index_get_handler(httpd_req_t *req)
             /* Handle login */
             else if (httpd_query_key_value(buf, "login_password", param, sizeof(param)) == ESP_OK) {
                 preprocess_string(param);
-                if (password_protection_enabled && verify_web_password(param)) {
+                /* Shared backoff with SSH: while it runs, no password is
+                 * checked. Refusing instead of sleeping keeps the (single)
+                 * httpd task responsive for everyone else. */
+                uint32_t wait_ms = password_protection_enabled ? router_login_wait_ms() : 0;
+                if (wait_ms > 0) {
+                    char ip[16];
+                    ESP_LOGW(TAG, "Web UI login from %s refused: backoff %lu ms",
+                             get_client_ip(req, ip, sizeof(ip)), (unsigned long)wait_ms);
+                    snprintf(login_message, sizeof(login_message),
+                             "ERROR: Too many failed logins. Try again in %lu s.",
+                             (unsigned long)((wait_ms + 999) / 1000));
+                } else if (password_protection_enabled && verify_web_password(param)) {
+                    router_login_result(true);
                     create_session(req);
                     { char _ip[16]; ESP_LOGI(TAG, "Web UI login successful from %s", get_client_ip(req, _ip, sizeof(_ip))); }
                     free(buf);
@@ -1225,7 +1239,9 @@ static esp_err_t index_get_handler(httpd_req_t *req)
                     return ESP_OK;
                 } else {
                     char ip[16];
-                    ESP_LOGW(TAG, "Web UI login failed: incorrect password from %s", get_client_ip(req, ip, sizeof(ip)));
+                    uint32_t next_ms = password_protection_enabled ? router_login_result(false) : 0;
+                    ESP_LOGW(TAG, "Web UI login failed: incorrect password from %s (next check in %lu ms)",
+                             get_client_ip(req, ip, sizeof(ip)), (unsigned long)next_ms);
                     strcpy(login_message, "ERROR: Incorrect password.");
                 }
             }
@@ -1866,6 +1882,13 @@ static esp_err_t config_get_handler(httpd_req_t *req)
                         remote_console_set_port((uint16_t)port);
                     }
                 }
+                /* Bind interfaces (checkboxes: absent = unchecked) */
+                uint8_t bind = 0;
+                if (httpd_query_key_value(buf, "rc_bind_ap", param1, sizeof(param1)) == ESP_OK) bind |= RC_BIND_AP;
+                if (httpd_query_key_value(buf, "rc_bind_wan", param1, sizeof(param1)) == ESP_OK) bind |= RC_BIND_WAN;
+                if (httpd_query_key_value(buf, "rc_bind_vpn", param1, sizeof(param1)) == ESP_OK) bind |= RC_BIND_VPN;
+                if (bind == 0) bind = RC_BIND_AP;
+                remote_console_set_bind(bind);
                 /* Timeout */
                 if (httpd_query_key_value(buf, "rc_timeout", param1, sizeof(param1)) == ESP_OK) {
                     preprocess_string(param1);
@@ -2023,6 +2046,10 @@ static esp_err_t config_get_handler(httpd_req_t *req)
             break;
     }
 
+    const char* rc_ap_chk = (rc_config.bind & RC_BIND_AP) ? "checked" : "";
+    const char* rc_wan_chk = (rc_config.bind & RC_BIND_WAN) ? "checked" : "";
+    const char* rc_vpn_chk = (rc_config.bind & RC_BIND_VPN) ? "checked" : "";
+
 #if CONFIG_PCAP_CAPTURE
     // PCAP state
     pcap_capture_mode_t pcap_mode = pcap_get_mode();
@@ -2108,11 +2135,14 @@ static esp_err_t config_get_handler(httpd_req_t *req)
     }
 
     /* Chunk 7: Remote Console */
+    char rc_fp[64];
+    remote_console_get_hostkey_fingerprint(rc_fp, sizeof(rc_fp));
     snprintf(section, sizeof(section), CONFIG_CHUNK_RC,
         rc_enabled_checked, rc_disabled_checked,
         rc_status_color, rc_status_text, rc_kick_section,
         rc_config.port,
-        (unsigned long)rc_config.idle_timeout_sec);
+        rc_ap_chk, rc_wan_chk, rc_vpn_chk,
+        (unsigned long)rc_config.idle_timeout_sec, rc_fp);
     SEND_CHUNK(req, section, HTTPD_RESP_USE_STRLEN);
 
 #if CONFIG_PCAP_CAPTURE

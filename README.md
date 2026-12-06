@@ -321,18 +321,19 @@ pcap status                                    # Show mode, client, and packet s
 
 ### Remote Console
 
-Network-accessible CLI on TCP (default port 2323). Login uses the router password; if no password is set, the console accepts connections without authentication (with a warning), so set one with `set_router_password` before enabling it.
+Network-accessible CLI over SSH (default port 22). Login uses the router password, checked inside the encrypted channel; if no password is set, all logins are refused, so set one with `set_router_password` before enabling it. The host key (ecdsa-sha2-nistp256) is generated on first use and stored in NVS; `remote_console status` and the web UI show its SHA256 fingerprint.
 
 ```bash
 remote_console enable                          # Enable
 remote_console disable                         # Disable
-remote_console port <port>                     # Change TCP port (default 2323)
+remote_console port <port>                     # Change SSH port (default 22)
+remote_console bind <ap,wan,vpn>               # Interface binding (default: ap)
 remote_console timeout <seconds>               # Idle timeout (0 = no timeout)
 remote_console kick                            # Disconnect active session
 remote_console status                          # Show status
 ```
 
-Connect with `telnet <router_ip> 2323` or `nc <router_ip> 2323`.
+Connect with `ssh <router_ip>` (user name is ignored). By default the console only accepts connections from the LAN (AP) side; enable WAN (PPPoE uplink) or VPN access with `bind`.
 
 ### Syslog
 
@@ -444,10 +445,11 @@ Lists: `to_esp`, `from_esp`, `to_ap`, `from_ap` — Protocols: `IP`, `TCP`, `UDP
 
 | Command | Description |
 |---------|-------------|
-| `remote_console status` | Show remote console state |
-| `remote_console enable` | Enable TCP console |
-| `remote_console disable` | Disable TCP console |
-| `remote_console port <port>` | Set TCP port |
+| `remote_console status` | Show remote console state (incl. host key fingerprint) |
+| `remote_console enable` | Enable SSH console |
+| `remote_console disable` | Disable SSH console |
+| `remote_console port <port>` | Set SSH port |
+| `remote_console bind <ap,wan,vpn>` | Set interface binding |
 | `remote_console timeout <sec>` | Set idle timeout |
 | `remote_console kick` | Disconnect current session |
 | `syslog enable <ip> [<port>]` | Enable remote syslog |

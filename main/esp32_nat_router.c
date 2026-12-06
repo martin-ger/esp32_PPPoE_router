@@ -1656,7 +1656,7 @@ void app_main(void)
     pcap_init();
 #endif
 
-    // Initialize remote console (TCP server on port 2323, disabled by default)
+    // Initialize remote console (SSH server on port 22, disabled by default)
     remote_console_init();
 
     // Initialize syslog client (UDP forwarding, disabled by default)

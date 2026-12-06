@@ -1,14 +1,15 @@
 /**
  * @file remote_console.h
- * @brief Secure remote console for ESP32 NAT Router
+ * @brief Remote console for ESP32 PPPoE Router
  *
- * Provides network-accessible CLI with password authentication.
- * Phase 1: Plain TCP (TLS to be added in Phase 2)
+ * Network-accessible CLI, served only over SSH (encrypted, password
+ * authentication against the router password).
  */
 
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -16,11 +17,16 @@
 extern "C" {
 #endif
 
-/** Default TCP port for remote console */
-#define REMOTE_CONSOLE_DEFAULT_PORT     2323
+/** Default TCP port for the remote console (SSH) */
+#define REMOTE_CONSOLE_DEFAULT_PORT     22
 
 /** Default idle timeout in seconds */
 #define REMOTE_CONSOLE_DEFAULT_TIMEOUT  300
+
+/** Interface binding bitmask */
+#define RC_BIND_AP    0x01   /**< Listen on AP (LAN) interface */
+#define RC_BIND_WAN   0x02   /**< Listen on WAN (PPPoE uplink) interface */
+#define RC_BIND_VPN   0x04   /**< Listen on VPN tunnel interface */
 
 /** Session state */
 typedef enum {
@@ -34,6 +40,7 @@ typedef enum {
 typedef struct {
     bool enabled;                   /**< Service enabled */
     uint16_t port;                  /**< TCP port */
+    uint8_t bind;                   /**< Interface binding bitmask (RC_BIND_*) */
     uint32_t idle_timeout_sec;      /**< Idle timeout in seconds */
 } remote_console_config_t;
 
@@ -85,6 +92,15 @@ esp_err_t remote_console_disable(void);
 esp_err_t remote_console_set_port(uint16_t port);
 
 /**
+ * @brief Set interface binding
+ *
+ * @param bind Interface binding bitmask (RC_BIND_AP / RC_BIND_WAN / RC_BIND_VPN)
+ * @return ESP_OK on success
+ * @note Requires restart to take effect if service is running
+ */
+esp_err_t remote_console_set_bind(uint8_t bind);
+
+/**
  * @brief Set idle timeout
  *
  * @param timeout_sec Timeout in seconds (0 = no timeout)
@@ -114,6 +130,13 @@ esp_err_t remote_console_get_config(remote_console_config_t *config);
  * @return ESP_OK on success
  */
 esp_err_t remote_console_get_status(remote_console_status_t *status);
+
+/**
+ * @brief SSH host key fingerprint ("SHA256:...", as printed by ssh clients)
+ *
+ * Writes "(none)" until the server has started once and created its key.
+ */
+void remote_console_get_hostkey_fingerprint(char *out, size_t out_len);
 
 /**
  * @brief Check if remote console is enabled

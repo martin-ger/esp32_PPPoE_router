@@ -31,7 +31,7 @@ components/
     pages/             — Per-page HTML template macros (page_*.h)
   acl/                 — Firewall ACL engine + NVS persistence
   dhcpserver/          — Modified lwIP DHCP server
-  remote_console/      — TCP CLI console (port 2323)
+  remote_console/      — Remote console over SSH (port 22): ssh_transport.c is a minimal SSH-2 transport (curve25519 + ecdsa host key + AES-GCM on mbedTLS), remote_console.c serves the CLI with router-password auth
   syslog/              — UDP syslog client (RFC 3164)
   mqtt_ha/             — MQTT Home Assistant integration
   lwip_pppoe/          — PPPoE patches / lwIP config
