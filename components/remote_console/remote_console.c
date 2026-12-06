@@ -31,7 +31,6 @@
 #include "ssh_transport.h"
 #include "router_config.h"
 #include "wifi_config.h"
-#include "pppoe_config.h"
 #include "vpn_config.h"
 #include "web_password.h"
 
@@ -1194,7 +1193,8 @@ static void remote_console_task(void *arg) {
 
                 bool allowed = false;
                 if ((rc_config.bind & RC_BIND_AP) && local_ip == my_ap_ip) allowed = true;
-                if ((rc_config.bind & RC_BIND_WAN) && pppoe_ip && local_ip == pppoe_ip) allowed = true;
+                /* my_ip is the uplink address in both PPPoE and DHCP mode (0 = down) */
+                if ((rc_config.bind & RC_BIND_WAN) && my_ip && local_ip == my_ip) allowed = true;
                 if ((rc_config.bind & RC_BIND_VPN) && vpn_connected && vpn_address && vpn_address[0]) {
                     ip4_addr_t vpn_addr;
                     if (ip4addr_aton(vpn_address, &vpn_addr) && local_ip == vpn_addr.addr) {

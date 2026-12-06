@@ -25,7 +25,7 @@ extern "C" {
 
 /** Interface binding bitmask */
 #define RC_BIND_AP    0x01   /**< Listen on AP (LAN) interface */
-#define RC_BIND_WAN   0x02   /**< Listen on WAN (PPPoE uplink) interface */
+#define RC_BIND_WAN   0x02   /**< Listen on WAN (uplink) interface */
 #define RC_BIND_VPN   0x04   /**< Listen on VPN tunnel interface */
 
 /** Session state */

@@ -21,7 +21,7 @@ An ESP32-based NAT WAN router for the **[WT32-ETH01](https://github.com/egnor/wt
 - WireGuard VPN client (route-all or split-tunnel, kill switch, VPN-bound port maps)
 - Dynamic DNS (DDNS) with automatic WAN IP registration — supports NoIP, DuckDNS, Selfhost.de, Dynu, and Namecheap
 - PCAP packet capture streamed to Wireshark over TCP — optional build feature, disabled by default
-- Remote CLI console over TCP (password-protected)
+- Remote CLI console over SSH (password-protected)
 - Remote syslog forwarding (UDP, RFC 3164)
 - OTA firmware update via web interface
 - Configuration backup / restore via web interface (plain JSON or passphrase-encrypted)
@@ -64,7 +64,7 @@ Full router configuration, split into sections:
 
 - AP settings (SSID, password, channel, auth mode, hidden SSID, IP range, hostname, MAC) — channel maximum is enforced based on the configured country code
 - STA / uplink mode and settings (static IP)
-- Remote console settings (port, timeout)
+- Remote console settings (port, interface binding, timeout)
 - PCAP monitoring settings (mode, snaplen) — only shown when built with `CONFIG_PCAP_CAPTURE`
 - System settings (OTA update, config backup / restore)
 
@@ -109,7 +109,7 @@ The **Configuration** page exports the full NVS config as a JSON file and can im
 | Plain (no passphrase) | **omitted** |
 | Encrypted (passphrase) | included |
 
-Credentials are the AP and STA WiFi passwords, the PPPoE password, the WireGuard private key and preshared key, the router password hash, the MQTT password, and the DDNS token/password. After restoring a plain export, these values must be re-entered.
+Credentials are the AP and STA WiFi passwords, the PPPoE password, the WireGuard private key and preshared key, the router password hash, the MQTT password, the DDNS token/password, and the SSH host key. After restoring a plain export, these values must be re-entered (except the SSH host key, which the router generates itself).
 
 Encrypted exports use XChaCha20-Poly1305 AEAD with a 32-byte key derived from the passphrase via PBKDF2-HMAC-SHA256 (10 000 iterations, 16-byte random salt). The ciphertext is wrapped in a JSON envelope `{"enc":1,"s":"…","n":"…","c":"…"}` so encrypted and plain files share the same `.json` extension and the import handler detects the format automatically.
 
@@ -333,7 +333,14 @@ remote_console kick                            # Disconnect active session
 remote_console status                          # Show status
 ```
 
-Connect with `ssh <router_ip>` (user name is ignored). By default the console only accepts connections from the LAN (AP) side; enable WAN (PPPoE uplink) or VPN access with `bind`.
+Connect with `ssh <router_ip>` (user name is ignored). By default the console only accepts connections from the LAN (AP) side; enable WAN (uplink, PPPoE or DHCP) or VPN access with `bind`.
+
+**Upgrading from the plain TCP console (v2.4.10 and earlier):**
+
+- A previously saved port (e.g. the old default 2323) stays in effect; change it with `remote_console port 22`.
+- `web_ui wan_access` no longer opens the console to the WAN; use `remote_console bind ap,wan`.
+- `telnet` and `nc` no longer work, and a router password is now mandatory.
+- The MCP bridge `esp_nat_bridge.py` still uses telnet and does not work with the SSH console yet.
 
 ### Syslog
 
@@ -464,8 +471,8 @@ Lists: `to_esp`, `from_esp`, `to_ap`, `from_ap` — Protocols: `IP`, `TCP`, `UDP
 | `web_ui disable` | Disable web interface (restart required) |
 | `web_ui port <port>` | Set HTTP port (restart required) |
 | `set_router_password <pass>` | Set web / console password (empty = disable) |
-| `web_ui wan_access enable` | Allows access to web interface and remote console from internet (wan port) |
-| `web_ui wan_access disable` | Disables all management access from internet (wan port) |
+| `web_ui wan_access enable` | Allows access to the web interface from internet (wan port) |
+| `web_ui wan_access disable` | Disables web interface access from internet (wan port) |
 
 ### Status and System
 
@@ -532,34 +539,47 @@ For every DHCP reservation, per-client entities are added as well: `<name> Prese
 
 ### Management Interface Exposure
 
-The web interface and remote console are accessible from the LAN (AP subnet) only by default. Any connection from outside the AP subnet is dropped at the TCP open callback. The same gate applies to both the web server and the remote console. The web server is additionally protected by an automatically inserted ACL rule, the remote console listens only on the AP interface. A connection is only allowed if:
+The web interface and the remote console are accessible from the LAN (AP) side only by default. Each has its own switch for WAN access.
+
+**Web interface:** A connection is only allowed if:
 
 1. The `wan_access` flag is enabled (opt-in, disabled by default), **or**
 2. The client IP falls within the AP's /24 subnet.
 
-Enable WAN access only if the router's management port is not reachable from the internet (e.g., in a local environment or behind another NAT).
+Other connections are dropped at the TCP open callback; an automatically inserted ACL rule additionally blocks them. Enable WAN access only if the router's management port is not reachable from the internet (e.g., in a local environment or behind another NAT).
 
 ```bash
-web_ui wan_access on    # Allow management from WAN (takes effect immediately for web interface, console after reboot)
-web_ui wan_access off   # Restore LAN-only access immediately
+web_ui wan_access on    # Allow web interface access from WAN
+web_ui wan_access off   # Restore LAN-only access
+```
+
+**Remote console:** Connections are only accepted on the addresses of the interfaces selected with `remote_console bind` (default: `ap`). The `wan_access` flag has no effect on it.
+
+```bash
+remote_console bind ap,wan   # Allow SSH from LAN and WAN
+remote_console bind ap       # Restore LAN-only access
 ```
 
 ### Authentication
 
-A single shared password protects the web interface and the remote console. With no password set, the management interface would be fully open. In this case wan access is generally prohibited.
+A single shared password protects the web interface and the remote console. With no password set, the web interface is fully open on the LAN but WAN access to it is prohibited, and the remote console refuses all logins.
 
 **Password storage:** Passwords are stored in NVS as `salt_hex:hash_hex` — a 16-byte random salt followed by a SHA-256 hash of `salt || password`.
 
 **Web sessions:** After login, the server issues a 32-character random hex token (drawn from `esp_random()`) as a session cookie. Sessions expire after 30 minutes of inactivity; activity resets the timer. Only one session exists at a time. The cookie is set with `SameSite=Strict` and `HttpOnly`, but without `Secure` (no TLS).
 
-**Remote console:** The console enforces a maximum of 3 failed login attempts per connection, after which the connection is dropped and a 5-second delay is imposed before reconnection. Failed attempts are logged and counted in `remote_console status`.
+**Remote console:** The console allows at most 3 failed login attempts per connection, after which the connection is dropped and no new one is served for at least 5 seconds. The SSH handshake and login must complete within 60 seconds. Failed attempts are logged and counted in `remote_console status`.
+
+**Login backoff:** The web interface and the remote console share one failed-login counter. After a failure the next password check is held off for 1 second, doubling every 3 consecutive failures up to 30 seconds. It resets on a successful login or after 15 minutes without failures.
 
 ### Transport Security
 
-Neither the web interface (HTTP) nor the remote console (plain TCP) are encrypted. Passwords and session tokens are transmitted in cleartext on the wire. This is acceptable on a trusted local WiFi network but means:
+The remote console is encrypted (SSH: curve25519-sha256 key exchange, ecdsa-sha2-nistp256 host key, AES-GCM). Verify the host key fingerprint on first connect against `remote_console status` on the serial console.
+
+The web interface (HTTP) is not encrypted. This is acceptable on a trusted local WiFi network but means:
 
 - The web session cookie and any passwords entered via the browser are visible to anyone with network access.
-- The remote console password is visible in the TCP stream.
+- Since both services share the router password, a password captured from a web login also opens the remote console.
 
 ### Firewall
 

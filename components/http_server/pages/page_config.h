@@ -163,7 +163,7 @@ setTimeout(\"location.href = '/'\", 10000);\
 <tr><td>Port</td><td><input type='number' name='rc_port' value='%d' min='1' max='65535' style='width: 100px;'/></td></tr>\
 <tr><td>Bind Interfaces</td><td>\
 <label style='margin-right: 0.8rem;'><input type='checkbox' name='rc_bind_ap' value='1' %s> AP (LAN)</label>\
-<label style='margin-right: 0.8rem;'><input type='checkbox' name='rc_bind_wan' value='1' %s> WAN (PPPoE)</label>\
+<label style='margin-right: 0.8rem;'><input type='checkbox' name='rc_bind_wan' value='1' %s> WAN</label>\
 <label><input type='checkbox' name='rc_bind_vpn' value='1' %s> VPN</label>\
 </td></tr>\
 <tr><td>Idle Timeout</td><td><input type='number' name='rc_timeout' value='%lu' min='0' max='86400' style='width: 100px;'/> sec (0 = no)</td></tr>\
