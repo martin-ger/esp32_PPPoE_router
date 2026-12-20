@@ -1471,6 +1471,28 @@ static struct {
     struct arg_end *end;
 } show_args;
 
+static const char *reset_reason_str(esp_reset_reason_t reason)
+{
+    switch (reason) {
+        case ESP_RST_POWERON:    return "power-on";
+        case ESP_RST_EXT:        return "external";
+        case ESP_RST_SW:         return "software";
+        case ESP_RST_PANIC:      return "panic";
+        case ESP_RST_INT_WDT:    return "interrupt-wdt";
+        case ESP_RST_TASK_WDT:   return "task-wdt";
+        case ESP_RST_WDT:        return "other-wdt";
+        case ESP_RST_DEEPSLEEP:  return "deepsleep";
+        case ESP_RST_BROWNOUT:   return "brownout";
+        case ESP_RST_SDIO:       return "sdio";
+        case ESP_RST_USB:        return "usb";
+        case ESP_RST_JTAG:       return "jtag";
+        case ESP_RST_EFUSE:      return "efuse-error";
+        case ESP_RST_PWR_GLITCH: return "power-glitch";
+        case ESP_RST_CPU_LOCKUP: return "cpu-lockup";
+        default:                 return "unknown";
+    }
+}
+
 /* 'show' command implementation */
 static int show(int argc, char **argv)
 {
@@ -1504,6 +1526,7 @@ static int show(int argc, char **argv)
         char boot_time_str[32];
         format_boot_time(boot_time_str, sizeof(boot_time_str));
         printf("Uptime: %s (since %s)\n", uptime_str, boot_time_str);
+        printf("Reset reason: %s\n", reset_reason_str(esp_reset_reason()));
 
         // Connection status
 #if CONFIG_ETH_UPLINK
